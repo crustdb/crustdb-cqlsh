@@ -17,7 +17,7 @@
 # limitations under the License.
 
 # Modified by CRustDB to preserve native Unix connections in COPY workers.
-# The pinned source and local changes are recorded in ../../UPSTREAM.json.
+# The CRustDB fork section of README.md lists the changes.
 
 import csv
 import datetime

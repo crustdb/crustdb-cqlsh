@@ -18,7 +18,7 @@
 
 # Modified by CRustDB for native Unix connections, SOURCE isolation,
 # and ordinary per-host pooling to keep USE consistent on every connection.
-# The pinned source and local changes are recorded in ../UPSTREAM.json.
+# The CRustDB fork section of README.md lists the changes.
 
 import cmd
 import codecs
@@ -124,7 +124,8 @@ try:
     import cassandra
 except ImportError as e:
     sys.exit("\nPython Cassandra driver not installed, or not on PYTHONPATH.\n"
-             'Install tests/requirements.txt from the repository root.\n\n'
+             'Install the CRustDB cassandra-driver from\n'
+             'https://github.com/crustdb/crustdb-python-driver.\n\n'
              'Python: %s\n'
              'Module load path: %r\n\n'
              'Error: %s\n' % (sys.executable, sys.path, e))
@@ -165,7 +166,7 @@ except ImportError:
     
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
-        version = get_version(root='..', relative_to=__file__, tag_regex=r'^(?P<prefix>v)?(?P<version>[^\+-]+)(?P<suffix>-scylla)?$')
+        version = get_version(root='..', relative_to=__file__, tag_regex=r'^(?P<prefix>v)?(?P<version>[^-]+)(?P<suffix>-scylla)?$')
 
 
 DEFAULT_HOST = '127.0.0.1'

@@ -35,9 +35,9 @@ def get_extensions():
 
 
 setup(
-    name="scylla-cqlsh",
+    name="crustdb-cqlsh",
     install_requires=[
-        "scylla-driver >= 3.25.10",
+        "cassandra-driver",
         "lz4",
     ],
     ext_modules=get_extensions(),

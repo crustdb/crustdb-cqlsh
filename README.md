@@ -1,3 +1,38 @@
+# crustdb-cqlsh
+
+## CRustDB fork
+
+This repository is the CRustDB fork of
+[scylla-cqlsh](https://github.com/scylladb/scylla-cqlsh), the standalone
+packaging of the Apache Cassandra `cqlsh` client. It starts from upstream
+release `v6.0.36-scylla` and adds:
+
+- native Unix-socket connections: `cqlsh /path/to/maintenance.sock` reaches a
+  node's maintenance socket, and COPY workers keep using that socket
+  (`cqlshlib/unix_socket.py`);
+- the `-k` keyspace on control-only sessions, SOURCE in an isolated
+  connection, and ordinary per-host pools so that USE holds on every
+  connection;
+- cleanup of the connections a shell owns when its initialization fails, and
+  of the root connection when the command loop exits;
+- a prompt reset after dropping the selected keyspace (Apache
+  CASSANDRA-21548);
+- the installed `cassandra-driver` instead of a driver bundled with cqlsh, so
+  the [CRustDB Python driver](https://github.com/crustdb/crustdb-python-driver)
+  and its sharding support are used;
+- packaging as `crustdb-cqlsh`, depending on `cassandra-driver` rather than
+  `scylla-driver`, with versions taken from tags such as `v6.0.36+crustdb.1`.
+
+Install it next to the CRustDB driver:
+
+```sh
+pip install "cassandra-driver @ git+https://github.com/crustdb/crustdb-python-driver.git@v3.30.1+crustdb.2"
+pip install "crustdb-cqlsh @ git+https://github.com/crustdb/crustdb-cqlsh.git@v6.0.36+crustdb.1"
+cqlsh 127.0.0.1 9042
+```
+
+The upstream README follows.
+
 # scylla-cqlsh
 
 Command line tool to connect to [scylladb](http://www.scylladb.com) (or Apache Cassandra)
