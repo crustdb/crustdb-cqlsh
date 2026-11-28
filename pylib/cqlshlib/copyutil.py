@@ -16,6 +16,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# Modified by CRustDB to preserve native Unix connections in COPY workers.
+# The pinned source and local changes are recorded in ../../UPSTREAM.json.
+
 import csv
 import datetime
 import json
@@ -52,12 +55,14 @@ from queue import Queue
 
 from cassandra import OperationTimedOut
 from cassandra.cluster import Cluster, DefaultConnection
+from cassandra.connection import UnixSocketEndPoint
 from cassandra.cqltypes import ReversedType, UserType, VarcharType
 from cassandra.metadata import protect_name, protect_names, protect_value
 from cassandra.policies import RetryPolicy, WhiteListRoundRobinPolicy, DCAwareRoundRobinPolicy, FallthroughRetryPolicy
 from cassandra.query import BatchStatement, BatchType, SimpleStatement, tuple_factory
 from cassandra.util import Date, Time
 from cqlshlib.util import profile_on, profile_off
+from cqlshlib.unix_socket import cluster_options as unix_socket_options, connect_session
 
 from cqlshlib.cql3handling import CqlRuleSet
 from cqlshlib.displaying import NO_COLOR_MAP
@@ -508,6 +513,7 @@ class CopyTask(object):
                     options=self.options,
                     connect_timeout=shell.conn.connect_timeout,
                     hostname=self.host.address,
+                    unix_socket_path=self.host.address if isinstance(self.host.endpoint, UnixSocketEndPoint) else None,
                     port=shell.port,
                     ssl=shell.ssl,
                     auth_provider=shell.auth_provider,
@@ -1435,6 +1441,7 @@ class ChildProcess(mp.Process):
         self.debug = params['debug']
         self.port = params['port']
         self.hostname = params['hostname']
+        self.unix_socket_path = params['unix_socket_path']
         self.connect_timeout = params['connect_timeout']
         self.cql_version = params['cql_version']
         self.auth_provider = params['auth_provider']
@@ -1553,7 +1560,7 @@ class ExportSession(object):
     connection to the cluster.
     """
     def __init__(self, cluster, export_process):
-        session = cluster.connect(export_process.ks)
+        session = connect_session(cluster, export_process.ks)
         session.row_factory = tuple_factory
         session.default_fetch_size = export_process.options.copy['pagesize']
         session.default_timeout = export_process.options.copy['pagetimeout']
@@ -1705,19 +1712,20 @@ class ExportProcess(ChildProcess):
             session.add_request()
             return session
 
+        kwargs = unix_socket_options(self.unix_socket_path) if self.unix_socket_path else {'contact_points': (host,)}
         new_cluster = Cluster(
-            contact_points=(host,),
             port=self.port,
             cql_version=self.cql_version,
             protocol_version=self.protocol_version,
             auth_provider=self.auth_provider,
             ssl_context=ssl_settings(host, self.config_file) if self.ssl else None,
-            load_balancing_policy=WhiteListRoundRobinPolicy([host]),
+            load_balancing_policy=WhiteListRoundRobinPolicy(kwargs['contact_points']),
             default_retry_policy=ExpBackoffRetryPolicy(self),
             compression=None,
             control_connection_timeout=self.connect_timeout,
             connect_timeout=self.connect_timeout,
-            idle_heartbeat_interval=0)
+            idle_heartbeat_interval=0,
+            **kwargs)
         session = ExportSession(new_cluster, self)
         self.hosts_to_sessions[host] = session
         return session
@@ -2377,22 +2385,24 @@ class ImportProcess(ChildProcess):
     @property
     def session(self):
         if not self._session:
+            kwargs = unix_socket_options(self.unix_socket_path) if self.unix_socket_path else {'contact_points': (self.hostname,)}
             cluster = Cluster(
-                contact_points=(self.hostname,),
                 port=self.port,
                 cql_version=self.cql_version,
                 protocol_version=self.protocol_version,
                 auth_provider=self.auth_provider,
-                load_balancing_policy=FastTokenAwarePolicy(self),
+                load_balancing_policy=(WhiteListRoundRobinPolicy(kwargs['contact_points'])
+                                       if self.unix_socket_path else FastTokenAwarePolicy(self)),
                 ssl_context=ssl_settings(self.hostname, self.config_file) if self.ssl else None,
                 default_retry_policy=FallthroughRetryPolicy(),  # we throw on timeouts and retry in the error callback
                 compression=None,
                 control_connection_timeout=self.connect_timeout,
                 connect_timeout=self.connect_timeout,
                 idle_heartbeat_interval=0,
-                connection_class=ConnectionWrapper)
+                connection_class=ConnectionWrapper,
+                **kwargs)
 
-            self._session = cluster.connect(self.ks)
+            self._session = connect_session(cluster, self.ks)
             self._session.default_timeout = self.request_timeout
         return self._session
 

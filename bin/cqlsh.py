@@ -16,6 +16,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# Modified by CRustDB for native Unix connections, SOURCE isolation,
+# and ordinary per-host pooling to keep USE consistent on every connection.
+# The pinned source and local changes are recorded in ../UPSTREAM.json.
+
 import cmd
 import codecs
 import configparser
@@ -57,8 +61,6 @@ try:
         import readline
 except ImportError:
     pass
-
-CQL_LIB_PREFIX = 'scylla-driver-'
 
 CASSANDRA_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), '..')
 CASSANDRA_CQL_HTML_FALLBACK = 'https://cassandra.apache.org/doc/latest/cql/index.html'
@@ -106,9 +108,8 @@ def find_zip(libprefix):
             return max(zips)   # probably the highest version, if multiple
 
 
-cql_zip = find_zip(CQL_LIB_PREFIX)
-if cql_zip:
-    sys.path.insert(0, cql_zip)
+# Use the installed CRustDB-aware driver; bundled upstream driver zips would
+# shadow its negotiated P/E routing support.
 
 # the driver needs dependencies
 third_parties = ('six-', 'pure_sasl-', 'PyYAML-')
@@ -123,20 +124,20 @@ try:
     import cassandra
 except ImportError as e:
     sys.exit("\nPython Cassandra driver not installed, or not on PYTHONPATH.\n"
-             'You might try "pip install cassandra-driver".\n\n'
+             'Install tests/requirements.txt from the repository root.\n\n'
              'Python: %s\n'
              'Module load path: %r\n\n'
              'Error: %s\n' % (sys.executable, sys.path, e))
 
 from cassandra.auth import PlainTextAuthProvider
 from cassandra.cluster import Cluster, EXEC_PROFILE_DEFAULT, ExecutionProfile
-from cassandra.connection import UnixSocketEndPoint
 from cassandra.cqltypes import cql_typename
 from cassandra.marshal import int64_unpack
 from cassandra.metadata import (ColumnMetadata, KeyspaceMetadata, TableMetadata, protect_name, protect_names)
 from cassandra.policies import WhiteListRoundRobinPolicy
 from cassandra.query import SimpleStatement, ordered_dict_factory, TraceUnavailable
 from cassandra.util import datetime_from_timestamp
+
 
 # cqlsh should run correctly when run out of a Cassandra source tree,
 # out of an unpacked Cassandra tarball, and after a proper package install.
@@ -145,6 +146,7 @@ if os.path.isdir(cqlshlibdir):
     sys.path.insert(0, cqlshlibdir)
 
 from cqlshlib import cql3handling, pylexotron, sslhandling, cqlshhandling, authproviderhandling
+from cqlshlib.unix_socket import cluster_options as unix_socket_options, connect_session
 from cqlshlib.copyutil import ExportTask, ImportTask
 from cqlshlib.displaying import (ANSI_RESET, BLUE, COLUMN_NAME_COLORS, CYAN,
                                  RED, YELLOW, WHITE, FormattedValue, colorme)
@@ -482,7 +484,10 @@ class Shell(cmd.Cmd):
         if use_conn:
             self.conn = use_conn
         else:
-            kwargs = {}
+            # Late shard connections can retain the keyspace used while they
+            # were opening, even after USE completed on the existing pool.
+            # The operator shell uses ordinary per-host pooling instead.
+            kwargs = {'shard_aware_options': {'disable': True}}
             if protocol_version is not None:
                 kwargs['protocol_version'] = protocol_version
 
@@ -493,8 +498,8 @@ class Shell(cmd.Cmd):
             }
 
             if self.is_unix_socket(self.hostname):
-                kwargs['contact_points'] = (UnixSocketEndPoint(self.hostname),)
-                self.profiles[EXEC_PROFILE_DEFAULT].load_balancing_policy = WhiteListRoundRobinPolicy([UnixSocketEndPoint(self.hostname)])
+                kwargs.update(unix_socket_options(self.hostname))
+                self.profiles[EXEC_PROFILE_DEFAULT].load_balancing_policy = WhiteListRoundRobinPolicy(kwargs['contact_points'])
             else:
                 kwargs['contact_points'] = (self.hostname,)
                 self.profiles[EXEC_PROFILE_DEFAULT].load_balancing_policy = WhiteListRoundRobinPolicy([self.hostname])
@@ -516,64 +521,67 @@ class Shell(cmd.Cmd):
                                 **kwargs)
         self.owns_connection = not use_conn
 
-        if keyspace:
-            self.session = self.conn.connect(keyspace)
-        else:
-            self.session = self.conn.connect()
+        try:
+            self.session = connect_session(self.conn, keyspace)
 
-        if browser == "":
-            browser = None
-        self.browser = browser
-        self.color = color
+            if browser == "":
+                browser = None
+            self.browser = browser
+            self.color = color
 
-        self.display_nanotime_format = display_nanotime_format
-        self.display_timestamp_format = display_timestamp_format
-        self.display_date_format = display_date_format
+            self.display_nanotime_format = display_nanotime_format
+            self.display_timestamp_format = display_timestamp_format
+            self.display_date_format = display_date_format
 
-        self.display_float_precision = display_float_precision
-        self.display_double_precision = display_double_precision
+            self.display_float_precision = display_float_precision
+            self.display_double_precision = display_double_precision
 
-        self.display_timezone = display_timezone
+            self.display_timezone = display_timezone
 
-        self.scylla_version = None
+            self.scylla_version = None
 
-        self.get_connection_versions()
-        self.get_scylla_version()
-        self.set_expanded_cql_version(self.connection_versions['cql'])
+            self.get_connection_versions()
+            self.get_scylla_version()
+            self.set_expanded_cql_version(self.connection_versions['cql'])
 
-        self.current_keyspace = keyspace
+            self.current_keyspace = keyspace
 
-        self.max_trace_wait = max_trace_wait
-        self.session.max_trace_wait = max_trace_wait
+            self.max_trace_wait = max_trace_wait
+            self.session.max_trace_wait = max_trace_wait
 
-        self.tty = tty
-        self.encoding = encoding
+            self.tty = tty
+            self.encoding = encoding
 
-        self.output_codec = codecs.lookup(encoding)
+            self.output_codec = codecs.lookup(encoding)
 
-        self.statement = StringIO()
-        self.lineno = 1
-        self.in_comment = False
+            self.statement = StringIO()
+            self.lineno = 1
+            self.in_comment = False
 
-        self.prompt = ''
-        if stdin is None:
-            stdin = sys.stdin
+            self.prompt = ''
+            if stdin is None:
+                stdin = sys.stdin
 
-        if tty:
-            self.reset_prompt()
-            self.report_connection()
-            print('Use HELP for help.')
-        else:
-            self.show_line_nums = True
-        self.stdin = stdin
-        self.query_out = sys.stdout
-        self.consistency_level = cassandra.ConsistencyLevel.ONE
-        self.serial_consistency_level = cassandra.ConsistencyLevel.SERIAL
+            if tty:
+                self.reset_prompt()
+                self.report_connection()
+                print('Use HELP for help.')
+            else:
+                self.show_line_nums = True
+            self.stdin = stdin
+            self.query_out = sys.stdout
+            self.consistency_level = cassandra.ConsistencyLevel.ONE
+            self.serial_consistency_level = cassandra.ConsistencyLevel.SERIAL
 
-        self.empty_lines = 0
-        self.statement_error = False
-        self.single_statement = single_statement
-        self.is_subshell = is_subshell
+            self.empty_lines = 0
+            self.statement_error = False
+            self.single_statement = single_statement
+            self.is_subshell = is_subshell
+
+        except BaseException:
+            if self.owns_connection:
+                self.conn.shutdown()
+            raise
 
     def is_unix_socket(self, path):
         """
@@ -1142,10 +1150,27 @@ class Shell(cmd.Cmd):
         if not statement:
             return False, None
 
+
         future = self.session.execute_async(statement, trace=self.tracing_enabled)
         result = None
         try:
             result = future.result()
+            # cassandra/pylib/cqlshlib/cqlshmain.py:915-934 (CASSANDRA-21548).
+            # After a successful DROP of the selected keyspace, restore the
+            # default prompt. The grammar handles IF EXISTS and whitespace;
+            # identifier normalization preserves quoted case like do_use.
+            qs = getattr(statement, 'query_string', str(statement))
+            if qs.lstrip().lower().startswith('drop'):
+                try:
+                    parsed = cqlruleset.cql_parse(qs)[1]
+                except IndexError:
+                    parsed = None
+                if (parsed is not None and len(parsed.matched) >= 2
+                        and parsed.matched[0][1].upper() == 'DROP'
+                        and parsed.matched[1][1].upper() == 'KEYSPACE'):
+                    dropped_ks = self.cql_unprotect_name(parsed.get_binding('ksname', None))
+                    if self.current_keyspace is not None and self.current_keyspace == dropped_ks:
+                        self.current_keyspace = None
         except CQL_ERRORS as err:
             err_msg = err.message if hasattr(err, 'message') else str(err)
             self.printerr(str(err.__class__.__name__) + ": " + err_msg)
@@ -1164,6 +1189,7 @@ class Shell(cmd.Cmd):
 
         if result is None:
             return False, None
+
 
         if statement.query_string[:6].lower() == 'select':
             self.print_result(result, self.parse_for_select_meta(statement.query_string))
@@ -1978,29 +2004,36 @@ class Shell(cmd.Cmd):
         except IOError as e:
             self.printerr('Could not open %r: %s' % (fname, e))
             return
-        subshell = Shell(self.hostname, self.port, color=self.color,
-                         username=self.username,
-                         encoding=self.encoding, stdin=f, tty=False, use_conn=self.conn,
-                         cqlver=self.cql_version, keyspace=self.current_keyspace,
-                         tracing_enabled=self.tracing_enabled,
-                         display_nanotime_format=self.display_nanotime_format,
-                         display_timestamp_format=self.display_timestamp_format,
-                         display_date_format=self.display_date_format,
-                         display_float_precision=self.display_float_precision,
-                         display_double_precision=self.display_double_precision,
-                         display_timezone=self.display_timezone,
-                         max_trace_wait=self.max_trace_wait, ssl=self.ssl,
-                         request_timeout=self.session.default_timeout,
-                         connect_timeout=self.conn.connect_timeout,
-                         is_subshell=True,
-                         auth_provider=self.auth_provider,
-                         )
-        # duplicate coverage related settings in subshell
-        if self.coverage:
-            subshell.coverage = True
-            subshell.coveragerc_path = self.coveragerc_path
-        subshell.cmdloop()
-        f.close()
+        # USE belongs to a connection. A SOURCE shell owns a separate Cluster
+        # so its keyspace cannot change the parent control connection.
+        with f:
+            subshell = Shell(self.hostname, self.port, color=self.color,
+                             username=self.username,
+                             encoding=self.encoding, stdin=f, tty=False,
+                             cqlver=self.conn.cql_version, keyspace=self.current_keyspace,
+                             tracing_enabled=self.tracing_enabled,
+                             display_nanotime_format=self.display_nanotime_format,
+                             display_timestamp_format=self.display_timestamp_format,
+                             display_date_format=self.display_date_format,
+                             display_float_precision=self.display_float_precision,
+                             display_double_precision=self.display_double_precision,
+                             display_timezone=self.display_timezone,
+                             max_trace_wait=self.max_trace_wait, ssl=self.ssl,
+                             request_timeout=self.session.default_timeout,
+                             connect_timeout=self.conn.connect_timeout,
+                             protocol_version=self.conn.protocol_version,
+                             no_compression=self.no_compression,
+                             is_subshell=True,
+                             auth_provider=self.auth_provider,
+                             )
+            # duplicate coverage related settings in subshell
+            if self.coverage:
+                subshell.coverage = True
+                subshell.coveragerc_path = self.coveragerc_path
+            try:
+                subshell.cmdloop()
+            finally:
+                subshell.do_exit()
 
     def do_capture(self, parsed):
         """
@@ -2754,7 +2787,10 @@ def main(options, hostname, port):
 
         signal.signal(signal.SIGHUP, handle_sighup)
 
-    shell.cmdloop()
+    try:
+        shell.cmdloop()
+    finally:
+        shell.do_exit()
     save_history()
 
     if shell.batch_mode and shell.statement_error:
