@@ -22,12 +22,14 @@ release `v6.0.36-scylla` and adds:
   and its sharding support are used;
 - packaging as `crustdb-cqlsh`, depending on `cassandra-driver` rather than
   `scylla-driver`, with versions taken from tags such as `v6.0.36+crustdb.1`.
+- SOURCE and `--file` input opened with the built-in `open()` rather than
+  `codecs.open()`, which Python 3.14 deprecates.
 
 Install it next to the CRustDB driver:
 
 ```sh
 pip install "cassandra-driver @ git+https://github.com/crustdb/crustdb-python-driver.git@v3.30.1+crustdb.2"
-pip install "crustdb-cqlsh @ git+https://github.com/crustdb/crustdb-cqlsh.git@v6.0.36+crustdb.1"
+pip install "crustdb-cqlsh @ git+https://github.com/crustdb/crustdb-cqlsh.git@v6.0.36+crustdb.3"
 cqlsh 127.0.0.1 9042
 ```
 
